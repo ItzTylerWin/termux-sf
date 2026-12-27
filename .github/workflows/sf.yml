@@ -1,0 +1,60 @@
+name: Termux SF
+on:
+  workflow_dispatch:
+    inputs:
+      user_id:
+        description: Android user ID
+        default: "150"
+env:
+  TERMUX_SF_USER_ID: ${{ inputs.user_id }}
+jobs:
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and patch
+        run: |
+          git clone https://github.com/termux/termux-packages p
+          cd p
+          git checkout 28bea71a87733fbb7c27c9da10d26e3daceecf42
+          git apply ../packages.patch
+      - name: Build
+        working-directory: p
+        run: |
+          ./scripts/run-docker.sh true
+          ./scripts/free-space.sh
+          TERMUX_DOCKER_EXEC_EXTRA_ARGS="--env TERMUX_SF_USER_ID" ./scripts/run-docker.sh ./scripts/build-bootstraps.sh --architectures aarch64
+      - name: Check prefix
+        run: |
+          if unzip -p p/bootstrap-aarch64.zip | grep -a -q '/data/data/com\.termux'; then
+            echo "Upstream prefix found"; exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap
+          path: p/bootstrap-aarch64.zip
+  apk:
+    needs: bootstrap
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and patch
+        run: |
+          git clone https://github.com/termux/termux-app a
+          cd a
+          git checkout e61a5bec9cb0a4b69476c35d08381a3ab94c6c4d
+          git apply ../app.patch
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/download-artifact@v4
+        with:
+          name: bootstrap
+          path: a/app/src/main/cpp
+      - run: cd a && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: a/app/build/outputs/apk/debug/*.apk
