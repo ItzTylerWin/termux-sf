@@ -1,0 +1,281 @@
+diff --git a/app/build.gradle b/app/build.gradle
+index 33c88d1..7b56109 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -41,6 +41,7 @@ android {
+     }
+ 
+     defaultConfig {
++        applicationId "com.itztyler.termuxsf"
+         minSdkVersion project.properties.minSdkVersion.toInteger()
+         targetSdkVersion project.properties.targetSdkVersion.toInteger()
+         versionCode 118
+@@ -51,8 +52,8 @@ android {
+ 
+         buildConfigField "String", "TERMUX_PACKAGE_VARIANT", "\"" + project.ext.packageVariant + "\"" // Used by TermuxApplication class
+ 
+-        manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.termux"
+-        manifestPlaceholders.TERMUX_APP_NAME = "Termux"
++        manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.itztyler.termuxsf"
++        manifestPlaceholders.TERMUX_APP_NAME = "Termux SF"
+         manifestPlaceholders.TERMUX_API_APP_NAME = "Termux:API"
+         manifestPlaceholders.TERMUX_BOOT_APP_NAME = "Termux:Boot"
+         manifestPlaceholders.TERMUX_FLOAT_APP_NAME = "Termux:Float"
+@@ -71,8 +72,8 @@ android {
+                 enable ((gradle.startParameter.taskNames.any { it.contains("Debug") } && splitAPKsForDebugBuilds == "1") ||
+                     (gradle.startParameter.taskNames.any { it.contains("Release") } && splitAPKsForReleaseBuilds == "1"))
+                 reset ()
+-                include 'x86', 'x86_64', 'armeabi-v7a', 'arm64-v8a'
+-                universalApk true
++                include 'arm64-v8a'
++                universalApk false
+             }
+         }
+     }
+@@ -207,32 +208,11 @@ def downloadBootstrap(String arch, String expectedChecksum, String version) {
+     }
+ }
+ 
+-clean {
+-    doLast {
+-        def tree = fileTree(new File(projectDir, 'src/main/cpp'))
+-        tree.include 'bootstrap-*.zip'
+-        tree.each { it.delete() }
+-    }
+-}
+-
+ task downloadBootstraps() {
+     doLast {
+-        def packageVariant = project.ext.packageVariant
+-        if (packageVariant == "apt-android-7") {
+-            def version = "2026.02.12-r1" + "%2B" + "apt.android-7"
+-            downloadBootstrap("aarch64", "ea2aeba8819e517db711f8c32369e89e7c52cee73e07930ff91185e1ab93f4f3", version)
+-            downloadBootstrap("arm", "a38f4d3b2f735f83be2bf54eff463e86dc32a3e2f9f861c1557c4378d249c018", version)
+-            downloadBootstrap("i686", "f5bc0b025b9f3b420b5fcaeefc064f888f5f22a0d6fd7090f4aac0c33eb3555b", version)
+-            downloadBootstrap("x86_64", "b7fd0f2e3a4de534be3144f9f91acc768630fc463eaf134ab2e64c545e834f7a", version)
+-        } else if (packageVariant == "apt-android-5") {
+-            def version = "2022.04.28-r6" + "+" + packageVariant
+-            downloadBootstrap("aarch64", "913609d439415c828c5640be1b0561467e539cb1c7080662decaaca2fb4820e7", version)
+-            downloadBootstrap("arm", "26bfb45304c946170db69108e5eb6e3641aad751406ce106c80df80cad2eccf8", version)
+-            downloadBootstrap("i686", "46dcfeb5eef67ba765498db9fe4c50dc4690805139aa0dd141a9d8ee0693cd27", version)
+-            downloadBootstrap("x86_64", "615b590679ee6cd885b7fd2ff9473c845e920f9b422f790bb158c63fe42b8481", version)
+-        } else {
+-            throw new GradleException("Unsupported TERMUX_PACKAGE_VARIANT \"" + packageVariant + "\"")
+-        }
++        // Upstream bootstraps use the com.termux prefix; only a locally built one is valid.
++        if (!file("src/main/cpp/bootstrap-aarch64.zip").exists())
++            throw new GradleException("Missing app/src/main/cpp/bootstrap-aarch64.zip")
+     }
+ }
+ 
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 1d0dfe1..2826a41 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -1,9 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+     xmlns:tools="http://schemas.android.com/tools"
+-    android:installLocation="internalOnly"
+-    android:sharedUserId="${TERMUX_PACKAGE_NAME}"
+-    android:sharedUserLabel="@string/shared_user_label">
++    android:installLocation="internalOnly">
+ 
+     <uses-feature
+         android:name="android.hardware.touchscreen"
+diff --git a/app/src/main/java/com/termux/app/TermuxInstaller.java b/app/src/main/java/com/termux/app/TermuxInstaller.java
+index b141499..9013dbb 100644
+--- a/app/src/main/java/com/termux/app/TermuxInstaller.java
++++ b/app/src/main/java/com/termux/app/TermuxInstaller.java
+@@ -33,6 +33,7 @@ import java.util.List;
+ import java.util.zip.ZipEntry;
+ import java.util.zip.ZipInputStream;
+ 
++import static com.termux.shared.termux.TermuxConstants.TERMUX_FILES_DIR_PATH;
+ import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR;
+ import static com.termux.shared.termux.TermuxConstants.TERMUX_PREFIX_DIR_PATH;
+ import static com.termux.shared.termux.TermuxConstants.TERMUX_STAGING_PREFIX_DIR;
+@@ -71,9 +72,8 @@ final class TermuxInstaller {
+         filesDirectoryAccessibleError = TermuxFileUtils.isTermuxFilesDirectoryAccessible(activity, true, true);
+         boolean isFilesDirectoryAccessible = filesDirectoryAccessibleError == null;
+ 
+-        // Termux can only be run as the primary user (device owner) since only that
+-        // account has the expected file system paths. Verify that:
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !PackageUtils.isCurrentUserThePrimaryUser(activity)) {
++        // Binaries have the data directory compiled in, so it must match this user's:
++        if (!TERMUX_FILES_DIR_PATH.equals(activity.getFilesDir().getAbsolutePath())) {
+             bootstrapErrorMessage = activity.getString(R.string.bootstrap_error_not_primary_user_message,
+                 MarkdownUtils.getMarkdownCodeForString(TERMUX_PREFIX_DIR_PATH, false));
+             Logger.logError(LOG_TAG, "isFilesDirectoryAccessible: " + isFilesDirectoryAccessible);
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index cbd2992..bb9acf8 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,8 +1,8 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ 
+ <!DOCTYPE resources [
+-    <!ENTITY TERMUX_PACKAGE_NAME "com.termux">
+-    <!ENTITY TERMUX_APP_NAME "Termux">
++    <!ENTITY TERMUX_PACKAGE_NAME "com.itztyler.termuxsf">
++    <!ENTITY TERMUX_APP_NAME "Termux SF">
+     <!ENTITY TERMUX_API_APP_NAME "Termux:API">
+     <!ENTITY TERMUX_BOOT_APP_NAME "Termux:Boot">
+     <!ENTITY TERMUX_FLOAT_APP_NAME "Termux:Float">
+@@ -31,9 +31,7 @@
+     <string name="bootstrap_error_body">&TERMUX_APP_NAME; was unable to install the bootstrap packages.</string>
+     <string name="bootstrap_error_abort">Abort</string>
+     <string name="bootstrap_error_try_again">Try again</string>
+-    <string name="bootstrap_error_not_primary_user_message">&TERMUX_APP_NAME; can only be run as the primary user.
+-        \nBootstrap binaries compiled for &TERMUX_APP_NAME; have hardcoded $PREFIX path and cannot be installed
+-        under any path other than:\n%1$s.</string>
++    <string name="bootstrap_error_not_primary_user_message">This build of &TERMUX_APP_NAME; is for a different Android user ID. It was built for:\n%1$s</string>
+     <string name="bootstrap_error_installed_on_portable_sd">&TERMUX_APP_NAME; cannot be installed on
+         portable/external/removable sd card on your device.
+         \nBootstrap binaries compiled for &TERMUX_APP_NAME; have hardcoded $PREFIX path and cannot be installed
+diff --git a/app/src/main/res/xml/shortcuts.xml b/app/src/main/res/xml/shortcuts.xml
+index dcd8d34..8d09ebb 100644
+--- a/app/src/main/res/xml/shortcuts.xml
++++ b/app/src/main/res/xml/shortcuts.xml
+@@ -18,7 +18,7 @@
+         tools:targetApi="n_mr1">
+         <intent
+             android:action="android.intent.action.RUN"
+-            android:targetPackage="com.termux"
++            android:targetPackage="com.itztyler.termuxsf"
+             android:targetClass="com.termux.app.TermuxActivity"
+             android:name="android.shortcut.conversation"/>
+     </shortcut>
+@@ -31,7 +31,7 @@
+         tools:targetApi="n_mr1">
+         <intent
+             android:action="android.intent.action.RUN"
+-            android:targetPackage="com.termux"
++            android:targetPackage="com.itztyler.termuxsf"
+             android:targetClass="com.termux.app.TermuxActivity"
+             android:name="android.shortcut.conversation">
+             <extra android:name="com.termux.app.failsafe_session" android:value="true"/>
+@@ -46,7 +46,7 @@
+         tools:targetApi="n_mr1">
+         <intent
+             android:action="android.intent.action.VIEW"
+-            android:targetPackage="com.termux"
++            android:targetPackage="com.itztyler.termuxsf"
+             android:targetClass="com.termux.app.activities.SettingsActivity"
+             android:name="android.shortcut.conversation"/>
+     </shortcut>
+diff --git a/termux-shared/build.gradle b/termux-shared/build.gradle
+index 5e8d16a..15b2dc4 100644
+--- a/termux-shared/build.gradle
++++ b/termux-shared/build.gradle
+@@ -31,7 +31,14 @@ android {
+         implementation "com.termux:termux-am-library:v2.0.0"
+     }
+ 
++    buildFeatures {
++        buildConfig true
++    }
++
+     defaultConfig {
++        def sfUserId = System.getenv("TERMUX_SF_USER_ID")
++        if (!(sfUserId ==~ /[0-9]+/)) throw new GradleException("Set TERMUX_SF_USER_ID to the Android user ID")
++        buildConfigField "String", "TERMUX_DATA_DIR", "\"/data/user/${sfUserId}/com.itztyler.termuxsf\""
+         compileSdkVersion project.properties.compileSdkVersion.toInteger()
+         minSdkVersion project.properties.minSdkVersion.toInteger()
+         targetSdkVersion project.properties.targetSdkVersion.toInteger()
+diff --git a/termux-shared/src/main/java/com/termux/shared/termux/TermuxConstants.java b/termux-shared/src/main/java/com/termux/shared/termux/TermuxConstants.java
+index 534936f..569c1a4 100644
+--- a/termux-shared/src/main/java/com/termux/shared/termux/TermuxConstants.java
++++ b/termux-shared/src/main/java/com/termux/shared/termux/TermuxConstants.java
+@@ -347,9 +347,9 @@ public final class TermuxConstants {
+      */
+ 
+     /** Termux app name */
+-    public static final String TERMUX_APP_NAME = "Termux"; // Default: "Termux"
++    public static final String TERMUX_APP_NAME = "Termux SF"; // Default: "Termux"
+     /** Termux package name */
+-    public static final String TERMUX_PACKAGE_NAME = "com.termux"; // Default: "com.termux"
++    public static final String TERMUX_PACKAGE_NAME = "com.itztyler.termuxsf"; // Default: "com.termux"
+     /** Termux GitHub repo name */
+     public static final String TERMUX_GITHUB_REPO_NAME = "termux-app"; // Default: "termux-app"
+     /** Termux GitHub repo url */
+@@ -578,7 +578,7 @@ public final class TermuxConstants {
+ 
+     /** Termux app internal private app data directory path */
+     @SuppressLint("SdCardPath")
+-    public static final String TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR_PATH = "/data/data/" + TERMUX_PACKAGE_NAME; // Default: "/data/data/com.termux"
++    public static final String TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR_PATH = com.termux.shared.BuildConfig.TERMUX_DATA_DIR; // Default: "/data/data/com.termux"
+     /** Termux app internal private app data directory */
+     public static final File TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR = new File(TERMUX_INTERNAL_PRIVATE_APP_DATA_DIR_PATH);
+ 
+@@ -925,17 +925,17 @@ public final class TermuxConstants {
+ 
+ 
+         /** Termux app BuildConfig class name */
+-        public static final String BUILD_CONFIG_CLASS_NAME = TERMUX_PACKAGE_NAME + ".BuildConfig"; // Default: "com.termux.BuildConfig"
++        public static final String BUILD_CONFIG_CLASS_NAME = "com.termux" + ".BuildConfig"; // Default: "com.termux.BuildConfig"
+ 
+         /** Termux app FileShareReceiverActivity class name */
+-        public static final String FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME = TERMUX_PACKAGE_NAME + ".app.api.file.FileShareReceiverActivity"; // Default: "com.termux.app.api.file.FileShareReceiverActivity"
++        public static final String FILE_SHARE_RECEIVER_ACTIVITY_CLASS_NAME = "com.termux" + ".app.api.file.FileShareReceiverActivity"; // Default: "com.termux.app.api.file.FileShareReceiverActivity"
+ 
+         /** Termux app FileViewReceiverActivity class name */
+-        public static final String FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME = TERMUX_PACKAGE_NAME + ".app.api.file.FileViewReceiverActivity"; // Default: "com.termux.app.api.file.FileViewReceiverActivity"
++        public static final String FILE_VIEW_RECEIVER_ACTIVITY_CLASS_NAME = "com.termux" + ".app.api.file.FileViewReceiverActivity"; // Default: "com.termux.app.api.file.FileViewReceiverActivity"
+ 
+ 
+         /** Termux app core activity name. */
+-        public static final String TERMUX_ACTIVITY_NAME = TERMUX_PACKAGE_NAME + ".app.TermuxActivity"; // Default: "com.termux.app.TermuxActivity"
++        public static final String TERMUX_ACTIVITY_NAME = "com.termux" + ".app.TermuxActivity"; // Default: "com.termux.app.TermuxActivity"
+ 
+         /**
+          * Termux app core activity.
+@@ -969,14 +969,14 @@ public final class TermuxConstants {
+ 
+ 
+         /** Termux app settings activity name. */
+-        public static final String TERMUX_SETTINGS_ACTIVITY_NAME = TERMUX_PACKAGE_NAME + ".app.activities.SettingsActivity"; // Default: "com.termux.app.activities.SettingsActivity"
++        public static final String TERMUX_SETTINGS_ACTIVITY_NAME = "com.termux" + ".app.activities.SettingsActivity"; // Default: "com.termux.app.activities.SettingsActivity"
+ 
+ 
+ 
+ 
+ 
+         /** Termux app core service name. */
+-        public static final String TERMUX_SERVICE_NAME = TERMUX_PACKAGE_NAME + ".app.TermuxService"; // Default: "com.termux.app.TermuxService"
++        public static final String TERMUX_SERVICE_NAME = "com.termux" + ".app.TermuxService"; // Default: "com.termux.app.TermuxService"
+ 
+         /**
+          * Termux app core service.
+@@ -1120,7 +1120,7 @@ public final class TermuxConstants {
+ 
+ 
+         /** Termux app run command service name. */
+-        public static final String RUN_COMMAND_SERVICE_NAME = TERMUX_PACKAGE_NAME + ".app.RunCommandService"; // Termux app service to receive commands from 3rd party apps "com.termux.app.RunCommandService"
++        public static final String RUN_COMMAND_SERVICE_NAME = "com.termux" + ".app.RunCommandService"; // Termux app service to receive commands from 3rd party apps "com.termux.app.RunCommandService"
+ 
+         /**
+          * Termux app run command service to receive commands sent by 3rd party apps.
+diff --git a/termux-shared/src/main/res/values/strings.xml b/termux-shared/src/main/res/values/strings.xml
+index d585e24..184b45e 100644
+--- a/termux-shared/src/main/res/values/strings.xml
++++ b/termux-shared/src/main/res/values/strings.xml
+@@ -1,15 +1,15 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ 
+ <!DOCTYPE resources [
+-    <!ENTITY TERMUX_PACKAGE_NAME "com.termux">
+-    <!ENTITY TERMUX_APP_NAME "Termux">
++    <!ENTITY TERMUX_PACKAGE_NAME "com.itztyler.termuxsf">
++    <!ENTITY TERMUX_APP_NAME "Termux SF">
+     <!ENTITY TERMUX_API_APP_NAME "Termux:API">
+     <!ENTITY TERMUX_BOOT_APP_NAME "Termux:Boot">
+     <!ENTITY TERMUX_FLOAT_APP_NAME "Termux:Float">
+     <!ENTITY TERMUX_STYLING_APP_NAME "Termux:Styling">
+     <!ENTITY TERMUX_TASKER_APP_NAME "Termux:Tasker">
+     <!ENTITY TERMUX_WIDGET_APP_NAME "Termux:Widget">
+-    <!ENTITY TERMUX_PREFIX_DIR_PATH "/data/data/com.termux/files/usr">
++    <!ENTITY TERMUX_PREFIX_DIR_PATH "/data/user/USER_ID/com.itztyler.termuxsf/files/usr">
+     ]>
+ 
+ <resources>
